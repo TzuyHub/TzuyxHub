@@ -1,266 +1,425 @@
--- =====================================================================
--- BLOX FRUIT CHECKER v4.0 — BẢN HOÀN CHỈNH (KHÔNG CẦN SERVER)
--- Chức năng: Xác thực tài khoản, check kho mỗi 60s, báo cáo khi nhấn P
--- =====================================================================
-
--- ╔═══════════════════════════════════════════════════════════════════╗
--- ║  ⚠️  DÁN URL WEBHOOK THẬT VÀO ĐÂY (Giữ nguyên 2 dấu ngoặc kép)  ║
--- ║  (Lưu ý: KHÔNG dán link discord.gg, phải là discord.com/api/...)  ║
--- ╚═══════════════════════════════════════════════════════════════════╝
-local WEBHOOK_URL = "https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN"
-
--- Tùy chọn cấu hình
-local CHECK_INTERVAL = 60      -- 60 giây check 1 lần
-local MATERIAL_COST  = 5       -- Trừ 5 nguyên liệu mỗi khi có item mới (hiển thị log)
-local SHUTDOWN_KEY   = Enum.KeyCode.P -- Nhấn P để kết thúc và gửi báo cáo
-
--- =====================================================================
--- SERVICES & BIẾN TOÀN CỤC
--- =====================================================================
-local HttpService = game:GetService("HttpService")
-local Players     = game:GetService("Players")
-local UIS         = game:GetService("UserInputService")
-local RS          = game:GetService("ReplicatedStorage")
-local player      = Players.LocalPlayer
-
-local SESSION_START = os.time()
-local SESSION_ID    = tostring(math.random(100000, 999999))
-local SHUTDOWN_FLAG = false
-local SHARED_INV    = {}
-local baselineSet   = false
-
--- =====================================================================
--- 1. GAME GUARD (Chỉ chạy nếu đang ở Blox Fruit)
--- =====================================================================
-local BLOX_PLACES = {[2753915549]="Sea 1",[4442272183]="Sea 2",[7449423635]="Sea 3"}
-local remotes = RS:FindFirstChild("Remotes")
-local commF = remotes and remotes:FindFirstChild("CommF_")
-
-if not (BLOX_PLACES[game.PlaceId] or game.CreatorId == 3318366760 or commF) then
-    warn("[GUARD ❌] Đây không phải Blox Fruit. Dừng script.")
-    return
-end
-print("[GUARD ✅] Đã xác nhận Blox Fruit: " .. (BLOX_PLACES[game.PlaceId] or "CommF_"))
-
--- =====================================================================
--- 2. HÀM GỬI DISCORD (Tự động nhận diện Executor)
--- =====================================================================
-local webhookMethod = "none"
-local function sendEmbed(embeds)
-    if WEBHOOK_URL:find("YOUR_") then
-        warn("[WEBHOOK ❌] Bạn chưa thay URL Webhook thật vào dòng 12!")
-        return false
-    end
-    
-    local payload = HttpService:JSONEncode({username = "Blox Fruit Checker", embeds = embeds})
-    
-    -- Thử các hàm request của executor
-    local try = {
-        {name="request", fn=request},
-        {name="syn.request", fn=syn and syn.request},
-        {name="http.request", fn=http and http.request},
-    }
-    for _, t in ipairs(try) do
-        if type(t.fn) == "function" then
-            local ok, res = pcall(function()
-                return t.fn({Url=WEBHOOK_URL, Method="POST", Headers={["Content-Type"]="application/json"}, Body=payload})
-            end)
-            if ok and res and (res.StatusCode==200 or res.StatusCode==204 or res.Success) then
-                webhookMethod = t.name
-                print("[WEBHOOK ✅] Gửi thành công qua " .. webhookMethod)
-                return true
-            end
-        end
-    end
-    
-    -- Fallback cho Roblox Studio
-    local okH, errH = pcall(function()
-        HttpService:PostAsync(WEBHOOK_URL, payload, Enum.HttpContentType.ApplicationJson)
-    end)
-    if okH then
-        webhookMethod = "HttpService"
-        print("[WEBHOOK ✅] Gửi thành công qua HttpService")
-        return true
-    end
-    
-    warn("[WEBHOOK ❌] Gửi thất bại. Hãy chắc chắn Executor của bạn hỗ trợ request.")
-    return false
-end
-
--- =====================================================================
--- 3. PHÂN LOẠI VẬT PHẨM
--- =====================================================================
-local FRUITS = {["Rocket"]=1,["Spin"]=1,["Chop"]=1,["Spring"]=1,["Bomb"]=1,["Smoke"]=1,["Spike"]=1,["Flame"]=1,["Falcon"]=1,["Ice"]=1,["Sand"]=1,["Dark"]=1,["Diamond"]=1,["Light"]=1,["Rubber"]=1,["Barrier"]=1,["Ghost"]=1,["Magma"]=1,["Door"]=1,["Quake"]=1,["Human"]=1,["Buddha"]=1,["Love"]=1,["Spider"]=1,["Sound"]=1,["Phoenix"]=1,["Portal"]=1,["Rumble"]=1,["Pain"]=1,["Blizzard"]=1,["Gravity"]=1,["Mammoth"]=1,["T-Rex"]=1,["Dough"]=1,["Shadow"]=1,["Venom"]=1,["Control"]=1,["Spirit"]=1,["Dragon"]=1,["Leopard"]=1,["Kitsune"]=1,["Yeti"]=1,["Gas"]=1}
-local SWORDS = {["Cutlass"]=1,["Katana"]=1,["Iron Mace"]=1,["Dual Katana"]=1,["Triple Katana"]=1,["Wando"]=1,["Saddi"]=1,["Longsword"]=1,["Shisui"]=1,["Rengoku"]=1,["Dark Blade"]=1,["Buddy Sword"]=1,["Hallow Scythe"]=1,["Hollow Scythe"]=1,["True Triple Katana"]=1,["Cursed Dual Katana"]=1,["Yama"]=1,["Tushita"]=1,["Koko"]=1,["Pole (1st Form)"]=1,["Pole (2nd Form)"]=1,["Trident"]=1,["Shark Saw"]=1,["Midnight Blade"]=1,["Dragonheart"]=1,["Soul Cane"]=1,["Fox Lamp"]=1,["Twin Hooks"]=1,["Serpent Bow"]=1}
-local STYLES = {["Combat"]=1,["Dark Step"]=1,["Electric Claw"]=1,["Fishman Karate"]=1,["Dragon Talon"]=1,["Superhuman"]=1,["Death Step"]=1,["Sharkman Karate"]=1,["Godhuman"]=1,["Sanguine Art"]=1}
-local GUNS = {["Flintlock"]=1,["Slingshot"]=1,["Cannon"]=1,["Musket"]=1,["Cursed Dual Pistols"]=1,["Kabucha"]=1,["Bizarre Rifle"]=1,["Dragonstorm"]=1}
-local ICONS = {Fruit="🍎",Sword="⚔️",FightingStyle="🥋",Gun="🔫",Other="📦"}
-
-local function classify(name)
-    local n = name:lower()
-    if FRUITS[name] or n:find("fruit") then return "Fruit" end
-    if SWORDS[name] or n:find("sword") or n:find("katana") or n:find("blade") or n:find("scythe") then return "Sword" end
-    if STYLES[name] then return "FightingStyle" end
-    if GUNS[name] or n:find("gun") or n:find("rifle") then return "Gun" end
-    return "Other"
-end
-
--- =====================================================================
--- 4. LẤY KHO ĐỒ
--- =====================================================================
-local function getInventory()
-    local inv = {}
-    if commF then
-        local ok, data = pcall(function() return commF:InvokeServer("getInventory") end)
-        if ok and type(data) == "table" then
-            for _, item in pairs(data) do
-                if type(item) == "table" and item.Name then
-                    inv[item.Name] = (inv[item.Name] or 0) + (item.Count or 1)
-                end
-            end
-        end
-    end
-    return inv
-end
-
--- =====================================================================
--- 5. THÔNG BÁO ĐĂNG NHẬP
--- =====================================================================
-local function notifyLogin()
-    sendEmbed({{
-        title = "🟢 TÀI KHOẢN ĐANG HOẠT ĐỘNG",
-        description = "**Tài khoản:** `"..player.Name.."`\n**User ID:** `"..player.UserId.."`\n**Session ID:** `"..SESSION_ID.."`",
-        color = 0x00FF00,
-        fields = {
-            {name="📡 Server", value="`"..game.JobId.."`", inline=false},
-            {name="🗺️ Sea", value=BLOX_PLACES[game.PlaceId] or "Unknown", inline=true},
-            {name="⏱️ Check mỗi", value="**"..CHECK_INTERVAL.."s**", inline=true},
-        },
-        footer = {text="Bắt đầu: "..os.date("%Y-%m-%d %H:%M:%S")}
-    }})
-end
-
--- =====================================================================
--- 6. BÁO CÁO KẾT THÚC
--- =====================================================================
-local function notifySessionEnd(reason)
-    local duration = os.time() - SESSION_START
-    local counts = {Fruit=0, Sword=0, FightingStyle=0, Gun=0, Other=0}
-    local total = 0
-    
-    for name, info in pairs(SHARED_INV) do
-        if info.count > 0 then
-            counts[classify(name)] = counts[classify(name)] + info.count
-            total = total + info.count
-        end
-    end
-
-    sendEmbed({{
-        title = "🔴 TÀI KHOẢN KẾT THÚC HOẠT ĐỘNG — "..player.Name,
-        description = "**Lý do:** "..reason.."\n**Thời lượng:** **"..math.floor(duration/60).." phút**",
-        color = 0xE74C3C,
-        fields = {
-            {name="🍎 Trái", value=tostring(counts.Fruit), inline=true},
-            {name="⚔️ Kiếm", value=tostring(counts.Sword), inline=true},
-            {name="🥋 Võ thuật", value=tostring(counts.FightingStyle), inline=true},
-            {name="🔫 Súng", value=tostring(counts.Gun), inline=true},
-            {name="📦 Khác", value=tostring(counts.Other), inline=true},
-            {name="📊 Tổng", value="**"..total.."**", inline=true},
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tzuy Hub | Work.ink Automated Key System</title>
+    <style>
+        :root {
+            --bg-dark: #070709;
+            --card-bg: rgba(18, 18, 24, 0.72);
+            --primary-red: #e50914;
+            --primary-red-glow: rgba(229, 9, 20, 0.45);
+            --text-main: #ffffff;
+            --text-muted: #9ca3af;
+            --border-glass: rgba(255, 255, 255, 0.08);
+            --success-green: #10b981;
         }
-    }})
-    
-    task.wait(1)
-    
-    -- Gửi chi tiết kho đồ
-    local groups = {Fruit={}, Sword={}, FightingStyle={}, Gun={}, Other={}}
-    for name, info in pairs(SHARED_INV) do
-        if info.count > 0 then table.insert(groups[classify(name)], {name=name, count=info.count}) end
-    end
-    
-    local chunk = {}
-    for cat, items in pairs(groups) do
-        if #items > 0 then
-            table.sort(items, function(a,b) return a.count > b.count end)
-            local lines = {}
-            for i=1, math.min(#items, 30) do table.insert(lines, "• **"..items[i].name.."** ×"..items[i].count) end
-            table.insert(chunk, {name=ICONS[cat].." "..cat:upper().." ("..#items..")", value=table.concat(lines, "\n"), inline=false})
-            
-            if #chunk >= 8 then
-                sendEmbed({{title="📋 Chi tiết kho đồ", color=0x9B59B6, fields=chunk}})
-                chunk = {}; task.wait(1)
-            end
-        end
-    end
-    if #chunk > 0 then sendEmbed({{title="📋 Chi tiết kho đồ", color=0x9B59B6, fields=chunk}}) end
-end
 
--- =====================================================================
--- 7. VÒNG LẶP KIỂM TRA (Mỗi 60s)
--- =====================================================================
-local function checkCycle()
-    local current = getInventory()
-    local newItems = {}
-    
-    for name, count in pairs(current) do
-        local old = SHARED_INV[name] and SHARED_INV[name].count or 0
-        if count > old then newItems[name] = count - old end
-        SHARED_INV[name] = {count=count, type=classify(name)}
-    end
-    
-    if baselineSet and next(newItems) ~= nil then
-        local totalNew = 0
-        for _, diff in pairs(newItems) do totalNew = totalNew + diff end
-        print("[CHECK] +"..totalNew.." item mới. Trừ "..(totalNew*MATERIAL_COST).." nguyên liệu.")
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        body {
+            background-color: var(--bg-dark);
+            background-image: 
+                radial-gradient(circle at 15% 20%, rgba(229, 9, 20, 0.16) 0%, transparent 45%),
+                radial-gradient(circle at 85% 80%, rgba(139, 0, 0, 0.18) 0%, transparent 45%);
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 460px;
+            background: var(--card-bg);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid var(--border-glass);
+            border-radius: 18px;
+            padding: 32px 28px;
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.8), 0 0 25px rgba(229, 9, 20, 0.12);
+            text-align: center;
+        }
+
+        .brand-title {
+            font-size: 28px;
+            font-weight: 900;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+            color: var(--primary-red);
+            text-shadow: 0 0 18px var(--primary-red-glow);
+            margin-bottom: 6px;
+        }
+
+        .subtitle {
+            font-size: 13px;
+            color: var(--text-muted);
+            margin-bottom: 24px;
+        }
+
+        .info-box {
+            background: rgba(0, 0, 0, 0.45);
+            border: 1px solid var(--border-glass);
+            border-radius: 10px;
+            padding: 12px 14px;
+            margin-bottom: 20px;
+            text-align: left;
+            font-size: 12px;
+        }
+
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 6px;
+        }
+
+        .info-row:last-child {
+            margin-bottom: 0;
+        }
+
+        .info-label {
+            color: var(--text-muted);
+        }
+
+        .info-value {
+            font-family: monospace;
+            color: #f3f4f6;
+            max-width: 240px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .status-badge {
+            display: inline-block;
+            padding: 6px 14px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 600;
+            margin-bottom: 20px;
+            background: rgba(255, 255, 255, 0.06);
+            color: var(--text-muted);
+            border: 1px solid var(--border-glass);
+        }
+
+        .status-badge.verifying {
+            color: #fbbf24;
+            border-color: rgba(251, 191, 36, 0.3);
+            background: rgba(251, 191, 36, 0.1);
+        }
+
+        .status-badge.success {
+            color: var(--success-green);
+            border-color: rgba(16, 185, 129, 0.3);
+            background: rgba(16, 185, 129, 0.1);
+        }
+
+        .status-badge.error {
+            color: #f87171;
+            border-color: rgba(248, 113, 113, 0.3);
+            background: rgba(248, 113, 113, 0.1);
+        }
+
+        .btn {
+            width: 100%;
+            padding: 14px 20px;
+            border: none;
+            border-radius: 10px;
+            font-size: 15px;
+            font-weight: 700;
+            letter-spacing: 0.8px;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            text-transform: uppercase;
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, #e50914 0%, #990000 100%);
+            color: #fff;
+            box-shadow: 0 6px 20px var(--primary-red-glow);
+        }
+
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 25px rgba(229, 9, 20, 0.65);
+        }
+
+        .btn-primary:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+            transform: none;
+        }
+
+        .key-box {
+            display: none;
+            margin-top: 10px;
+        }
+
+        .key-display {
+            background: rgba(0, 0, 0, 0.65);
+            border: 1px dashed var(--primary-red);
+            border-radius: 10px;
+            padding: 15px;
+            font-family: monospace;
+            font-size: 17px;
+            font-weight: 700;
+            color: #fff;
+            letter-spacing: 1px;
+            margin-bottom: 14px;
+            word-break: break-all;
+            user-select: all;
+        }
+
+        .btn-copy {
+            background: rgba(255, 255, 255, 0.1);
+            color: #fff;
+            border: 1px solid var(--border-glass);
+        }
+
+        .btn-copy:hover {
+            background: rgba(255, 255, 255, 0.18);
+        }
+
+        .timer-text {
+            margin-top: 12px;
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+
+        .loader {
+            display: inline-block;
+            width: 14px;
+            height: 14px;
+            border: 2px solid rgba(255,255,255,0.3);
+            border-radius: 50%;
+            border-top-color: #fff;
+            animation: spin 0.8s linear infinite;
+            margin-right: 8px;
+            vertical-align: middle;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="brand-title">TZUY HUB</div>
+    <div class="subtitle">Hệ thống cấp Key tự động • Work.ink Anti-Bypass</div>
+
+    <div class="info-box">
+        <div class="info-row">
+            <span class="info-label">Device HWID:</span>
+            <span class="info-value" id="hwid-text">Đang tải...</span>
+        </div>
+        <div class="info-row">
+            <span class="info-label">Bảo mật:</span>
+            <span class="info-value" style="color: #10b981;">Work.ink Token v2</span>
+        </div>
+    </div>
+
+    <div id="status-badge" class="status-badge">Sẵn sàng khởi tạo phiên</div>
+
+    <!-- Khu vực nút Get Key -->
+    <div id="action-section">
+        <button id="get-key-btn" class="btn btn-primary" onclick="startGetKey()">
+            Vượt Link Work.ink
+        </button>
+    </div>
+
+    <!-- Khu vực hiển thị Key sau khi xác thực thành công -->
+    <div id="key-section" class="key-box">
+        <div id="key-value" class="key-display">TZUY_LOADING...</div>
+        <button id="copy-btn" class="btn btn-copy" onclick="copyKey()">Sao chép Key</button>
+        <div id="timer-display" class="timer-text">Thời hạn sử dụng: 24:00:00</div>
+    </div>
+</div>
+
+<script>
+    // =========================================================================
+    // CẤU HÌNH HỆ THỐNG (THAY LINK WORK.INK CỦA BẠN VÀO ĐÂY)
+    // =========================================================================
+    const CONFIG = {
+        // Thay bằng link Work.ink của bạn (Đã bật tính năng Key System trong dashboard Work.ink)
+        WORKINK_URL: "https://work.ink/YOUR_ID/tzuy-hub-key",
+        KEY_PREFIX: "TZUY_",
+        KEY_DURATION_HOURS: 24
+    };
+
+    // Lấy tham số từ URL
+    const urlParams = new URLSearchParams(window.location.search);
+    const workinkToken = urlParams.get("token"); // Work.ink tự động gắn ?token=... khi chuyển hướng về
+    let userHwid = urlParams.get("hwid");
+
+    // Khởi tạo HWID (Ưu tiên từ URL do Script truyền vào, nếu không có thì lấy/tạo trong localStorage)
+    function initHWID() {
+        if (userHwid) {
+            localStorage.setItem("tzuy_hwid", userHwid);
+        } else {
+            userHwid = localStorage.getItem("tzuy_hwid");
+            if (!userHwid) {
+                userHwid = "WEB-" + Math.random().toString(36).substring(2, 12).toUpperCase();
+                localStorage.setItem("tzuy_hwid", userHwid);
+            }
+        }
+        document.getElementById("hwid-text").innerText = userHwid;
+    }
+
+    // Cập nhật trạng thái giao diện
+    function setStatus(text, type = "") {
+        const badge = document.getElementById("status-badge");
+        badge.className = "status-badge " + type;
+        badge.innerHTML = text;
+    }
+
+    // Tạo chuỗi Key deterministic theo HWID + Ngày hiện tại (Giúp Script Lua dễ dàng đồng bộ kiểm tra)
+    function generateKey(hwid) {
+        const daySeed = Math.floor(Date.now() / (1000 * 60 * 60 * CONFIG.KEY_DURATION_HOURS));
+        const rawString = `${hwid}_TZUY_SECRET_${daySeed}`;
         
-        local fields = {}
-        for name, diff in pairs(newItems) do
-            table.insert(fields, {name="✨ "..name, value="+"..diff.." (tổng: "..SHARED_INV[name].count..")", inline=false})
-        end
-        sendEmbed({{title="📦 Vật phẩm mới — "..player.Name, color=0x3498DB, fields=fields}})
-    else
-        print("[CHECK] Không có item mới. ("..os.date("%H:%M:%S")..")")
-    end
-end
+        // Tạo mã hash đơn giản 16 ký tự in hoa
+        let hash = 0;
+        for (let i = 0; i < rawString.length; i++) {
+            const char = rawString.charCodeAt(i);
+            hash = ((hash << 5) - hash) + char;
+            hash = hash & hash;
+        }
+        const hexPart = Math.abs(hash).toString(16).toUpperCase().padStart(8, "0");
+        const b64Part = btoa(hwid).replace(/[^A-Z0-9]/gi, "").substring(0, 8).toUpperCase();
+        
+        return `${CONFIG.KEY_PREFIX}${hexPart}-${b64Part}`;
+    }
 
--- =====================================================================
--- 8. SHUTDOWN HANDLER
--- =====================================================================
-local function shutdown(reason)
-    if SHUTDOWN_FLAG then return end
-    SHUTDOWN_FLAG = true
-    print("[SHUTDOWN] Đang gửi báo cáo: "..reason)
-    pcall(notifySessionEnd, reason)
-end
+    // Chuyển hướng sang Work.ink để vượt link
+    function startGetKey() {
+        const btn = document.getElementById("get-key-btn");
+        btn.disabled = true;
+        btn.innerHTML = '<span class="loader"></span> Đang chuyển hướng...';
+        
+        // Lưu lại HWID trước khi rời trang để khi Work.ink redirect về không bị mất
+        localStorage.setItem("tzuy_hwid", userHwid);
+        window.location.href = CONFIG.WORKINK_URL;
+    }
 
-UIS.InputBegan:Connect(function(input, gp)
-    if gp then return end
-    if input.KeyCode == SHUTDOWN_KEY then shutdown("Nhấn phím P") end
-end)
-pcall(function() player.OnTeleport:Connect(function() shutdown("Teleport") end) end)
-pcall(function() Players.PlayerRemoving:Connect(function(p) if p == player then shutdown("Disconnect") end end) end)
+    // Gọi API v2 của Work.ink để xác thực token chống bypass
+    async function verifyWorkinkToken(token) {
+        setStatus('<span class="loader"></span> Đang xác thực Token với Work.ink...', "verifying");
+        document.getElementById("action-section").style.display = "none";
 
--- =====================================================================
--- 9. KHỞI CHẠY
--- =====================================================================
-print("==============================================")
-print(" BLOX FRUIT CHECKER v4.0")
-print(" Account: "..player.Name)
-print(" Nhấn ["..SHUTDOWN_KEY.Name.."] để kết thúc & báo cáo.")
-print("==============================================")
+        try {
+            // deleteToken=1 sẽ xóa token ngay lập tức trên hệ thống Work.ink sau khi kiểm tra
+            // Ngăn chặn người dùng F5 hoặc gửi lại URL chứa token cho người khác
+            const apiUrl = `https://work.ink/_api/v2/token/isValid/${encodeURIComponent(token)}?deleteToken=1`;
+            const response = await fetch(apiUrl);
+            
+            if (!response.ok) {
+                throw new Error("Lỗi kết nối máy chủ Work.ink");
+            }
 
-notifyLogin()
-task.wait(2)
+            const data = await response.json();
 
--- Lưu kho đồ ban đầu
-local snap = getInventory()
-for name, count in pairs(snap) do SHARED_INV[name] = {count=count, type=classify(name)} end
-baselineSet = true
+            if (data && data.valid === true) {
+                // Token hợp lệ -> Cấp Key
+                const newKey = generateKey(userHwid);
+                const expireTime = Date.now() + (CONFIG.KEY_DURATION_HOURS * 60 * 60 * 1000);
 
--- Bắt đầu vòng lặp
-task.spawn(function()
-    while not SHUTDOWN_FLAG do
-        task.wait(CHECK_INTERVAL)
-        if SHUTDOWN_FLAG then break end
-        pcall(checkCycle)
-    end
-end)
+                localStorage.setItem("tzuy_saved_key", JSON.stringify({
+                    key: newKey,
+                    hwid: userHwid,
+                    expiresAt: expireTime
+                }));
+
+                // Xóa tham số ?token=... trên thanh địa chỉ cho sạch
+                window.history.replaceState({}, document.title, window.location.pathname);
+
+                showKeyUI(newKey, expireTime);
+            } else {
+                // Token giả, đã hết hạn hoặc người dùng dùng tool bypass
+                setStatus("❌ Token không hợp lệ hoặc đã bị dùng! Vui lòng vượt lại.", "error");
+                document.getElementById("action-section").style.display = "block";
+            }
+        } catch (err) {
+            console.error(err);
+            setStatus("⚠️ Lỗi xác thực API Work.ink. Vui lòng thử lại!", "error");
+            document.getElementById("action-section").style.display = "block";
+        }
+    }
+
+    // Hiển thị giao diện nhận Key và chạy đồng hồ đếm ngược
+    function showKeyUI(key, expiresAt) {
+        setStatus("✅ Xác thực thành công! Key đã sẵn sàng", "success");
+        document.getElementById("action-section").style.display = "none";
+        document.getElementById("key-section").style.display = "block";
+        document.getElementById("key-value").innerText = key;
+
+        updateCountdown(expiresAt);
+        setInterval(() => updateCountdown(expiresAt), 1000);
+    }
+
+    function updateCountdown(expiresAt) {
+        const remaining = expiresAt - Date.now();
+        if (remaining <= 0) {
+            localStorage.removeItem("tzuy_saved_key");
+            location.reload();
+            return;
+        }
+        const hours = Math.floor(remaining / (1000 * 60 * 60));
+        const minutes = Math.floor((remaining % (1000 * 60 * 60)) / (1000 * 60));
+        const seconds = Math.floor((remaining % (1000 * 60)) / 1000);
+        document.getElementById("timer-display").innerText = 
+            `Key hết hạn sau: ${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+    }
+
+    // Sao chép Key vào bộ nhớ tạm
+    function copyKey() {
+        const keyText = document.getElementById("key-value").innerText;
+        navigator.clipboard.writeText(keyText).then(() => {
+            const copyBtn = document.getElementById("copy-btn");
+            copyBtn.innerText = "ĐÃ SAO CHÉP KEY!";
+            copyBtn.style.background = "var(--success-green)";
+            setTimeout(() => {
+                copyBtn.innerText = "SAO CHÉP KEY";
+                copyBtn.style.background = "";
+            }, 2000);
+        });
+    }
+
+    // Luồng khởi chạy chính khi tải trang
+    window.onload = function() {
+        initHWID();
+
+        // 1. Nếu URL có ?token= từ Work.ink trả về -> Xác thực ngay
+        if (workinkToken) {
+            verifyWorkinkToken(workinkToken);
+            return;
+        }
+
+        // 2. Kiểm tra xem người dùng đã có Key còn hạn trong trình duyệt chưa
+        const savedData = localStorage.getItem("tzuy_saved_key");
+        if (savedData) {
+            try {
+                const parsed = JSON.parse(savedData);
+                if (parsed.hwid === userHwid && parsed.expiresAt > Date.now()) {
+                    showKeyUI(parsed.key, parsed.expiresAt);
+                    return;
+                }
+            } catch (e) {
+                localStorage.removeItem("tzuy_saved_key");
+            }
+        }
+    };
+</script>
+
+</body>
+</html>
